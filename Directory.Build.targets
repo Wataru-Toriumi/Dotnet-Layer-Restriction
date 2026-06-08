@@ -1,0 +1,54 @@
+<Project>
+
+  <!--
+    ProjectReference 形式のレイヤー制約検証（ビルド時チェック）
+
+    NetArchTest が「コンパイル後アセンブリの実依存」を見るのに対し、こちらは
+    csproj に宣言された ProjectReference そのものをビルド時に検査する。
+    違反する参照があると Error タスクでビルドを失敗させる（CI でそのまま弾ける）。
+
+    対象はサンプルの 4 レイヤー（MyApp.Domain / Application / Infrastructure / Api）のみ。
+    それ以外（テスト・CLI 等）は LayerName が空になり no-op になるため副作用なし。
+  -->
+
+  <PropertyGroup>
+    <!-- プロジェクト名から所属レイヤーを判定する。 -->
+    <LayerName Condition="'$(MSBuildProjectName)' == 'MyApp.Domain'">Domain</LayerName>
+    <LayerName Condition="'$(MSBuildProjectName)' == 'MyApp.Application'">Application</LayerName>
+    <LayerName Condition="'$(MSBuildProjectName)' == 'MyApp.Infrastructure'">Infrastructure</LayerName>
+    <LayerName Condition="'$(MSBuildProjectName)' == 'MyApp.Api'">Api</LayerName>
+
+    <!-- 各レイヤーが参照してよいレイヤー（内向き依存のみ許可）。 -->
+    <AllowedLayerReferences Condition="'$(LayerName)' == 'Domain'"></AllowedLayerReferences>
+    <AllowedLayerReferences Condition="'$(LayerName)' == 'Application'">Domain</AllowedLayerReferences>
+    <AllowedLayerReferences Condition="'$(LayerName)' == 'Infrastructure'">Application;Domain</AllowedLayerReferences>
+    <AllowedLayerReferences Condition="'$(LayerName)' == 'Api'">Application;Infrastructure;Domain</AllowedLayerReferences>
+
+    <!--
+      推移参照を遮断し、「実際に使うレイヤーだけを明示参照」させる。
+      これにより、例えば Infrastructure が Domain の型を使うなら Domain を明示参照する必要が生じ、
+      依存が csproj 上に正直に表れる（= ProjectReference 形式の検査が実態と一致する）。
+    -->
+    <DisableTransitiveProjectReferences Condition="'$(LayerName)' != ''">true</DisableTransitiveProjectReferences>
+  </PropertyGroup>
+
+  <Target Name="ValidateLayerReferences"
+          AfterTargets="ResolveProjectReferences"
+          Condition="'$(LayerName)' != ''">
+
+    <ItemGroup>
+      <!-- 参照先プロジェクト名のサフィックス（例: MyApp.Domain → "Domain"）をレイヤーとみなす。 -->
+      <_LayerRef Include="@(ProjectReference)">
+        <RefLayer>$([System.IO.Path]::GetExtension('%(Filename)').TrimStart('.'))</RefLayer>
+      </_LayerRef>
+
+      <!-- 許可リストに無いレイヤーへの参照を違反として抽出（前後を ';' で囲って完全一致判定）。 -->
+      <_BadRef Include="@(_LayerRef)"
+               Condition="'%(_LayerRef.RefLayer)' != '' and '%(_LayerRef.RefLayer)' != '$(LayerName)' and !$([System.String]::Copy(';$(AllowedLayerReferences);').Contains(';%(_LayerRef.RefLayer);'))" />
+    </ItemGroup>
+
+    <Error Condition="'@(_BadRef)' != ''"
+           Text="レイヤー違反: [$(LayerName)] は [@(_BadRef->'%(RefLayer)', ', ')] を参照できません（許可レイヤー: '$(AllowedLayerReferences)' / 参照元: $(MSBuildProjectName) → @(_BadRef->'%(Filename)', ', ')）" />
+  </Target>
+
+</Project>
